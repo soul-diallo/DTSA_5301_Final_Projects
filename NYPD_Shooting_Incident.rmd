@@ -1,0 +1,487 @@
+---
+title: "NYPD Shooting Incident Data Analysis"
+author: "Diallo Souleymane"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+# This chunk ensures all required packages are installed and loaded.
+required_packages <- c("readr", "dplyr", "tidyr", "ggplot2", "lubridate", "scales", "stringr", "forcats", "knitr")
+new_packages <- required_packages[!(required_packages %in% installed.packages()[,"Package"])]
+if(length(new_packages)) install.packages(new_packages, repos = "http://cran.us.r-project.org")
+
+# Load packages
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 10, fig.height = 6)
+```
+
+# Introduction
+
+This report analyzes the NYPD Shooting Incident Data (Historic) to uncover patterns in shooting incidents across New York City. The analysis focuses on temporal trends, geographic distribution, and demographic patterns, while critically examining potential biases in the data collection and analysis process.
+
+## Research Questions
+
+1. How have shooting incidents varied over time and across different boroughs?
+2. What are the demographic patterns of victims and perpetrators?
+3. Can we predict whether a shooting will result in murder based on available features?
+
+# Data Import and Setup
+
+```{r libraries}
+# Load required libraries
+# Using individual packages instead of tidyverse to avoid dependency issues
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(lubridate)
+library(scales)
+library(stringr)
+library(forcats)
+
+# Set theme for visualizations
+theme_set(theme_minimal() +
+          theme(plot.title = element_text(face = "bold", size = 14),
+                axis.text = element_text(size = 10),
+                legend.position = "bottom"))
+```
+
+```{r import_data}
+# Import the NYPD Shooting Incident Data
+url <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv?accessType=DOWNLOAD"
+
+# Try to read from local file first, otherwise download
+if (file.exists("NYPD_Shooting_Incident_Data__Historic_.csv")) {
+  nypd_data <- read_csv("NYPD_Shooting_Incident_Data__Historic_.csv")
+  cat("Data loaded from local file\n")
+} else {
+  nypd_data <- read_csv(url)
+  cat("Data downloaded from source\n")
+}
+
+# Display basic information
+cat("Dataset dimensions:", dim(nypd_data)[1], "rows and", dim(nypd_data)[2], "columns\n")
+cat("\nFirst few rows:\n")
+head(nypd_data, 3)
+```
+
+# Data Tidying and Preparation
+
+```{r tidy_data}
+# Tidy and transform the data
+nypd_clean <- nypd_data %>%
+  # Convert date and time columns
+  mutate(
+    OCCUR_DATE = mdy(OCCUR_DATE),
+    OCCUR_TIME = hms(OCCUR_TIME),
+    YEAR = year(OCCUR_DATE),
+    MONTH = month(OCCUR_DATE, label = TRUE),
+    HOUR = hour(OCCUR_TIME),
+    DAY_OF_WEEK = wday(OCCUR_DATE, label = TRUE),
+    # Convert murder flag to logical
+    STATISTICAL_MURDER_FLAG = as.logical(STATISTICAL_MURDER_FLAG),
+    # Clean borough names
+    BORO = factor(BORO),
+    # Handle missing values in categorical variables
+    PERP_AGE_GROUP = replace_na(PERP_AGE_GROUP, "UNKNOWN"),
+    PERP_SEX = replace_na(PERP_SEX, "U"),
+    PERP_RACE = replace_na(PERP_RACE, "UNKNOWN"),
+    VIC_AGE_GROUP = if_else(VIC_AGE_GROUP %in% c("1022", "940", "224", "1020"),
+                             "UNKNOWN", VIC_AGE_GROUP),
+    # Filter out invalid age groups for perpetrators
+    PERP_AGE_GROUP = if_else(PERP_AGE_GROUP %in% c("1020", "940", "224", "1028"),
+                              "UNKNOWN", PERP_AGE_GROUP)
+  ) %>%
+  # Select relevant columns
+  select(INCIDENT_KEY, OCCUR_DATE, OCCUR_TIME, YEAR, MONTH, HOUR, DAY_OF_WEEK,
+         BORO, PRECINCT, STATISTICAL_MURDER_FLAG,
+         PERP_AGE_GROUP, PERP_SEX, PERP_RACE,
+         VIC_AGE_GROUP, VIC_SEX, VIC_RACE,
+         Latitude, Longitude)
+
+# Summary of cleaned data
+cat("Cleaned dataset summary:\n")
+summary(nypd_clean %>% select(YEAR, BORO, STATISTICAL_MURDER_FLAG))
+
+# Check for missing values in key columns
+cat("\nMissing values in key columns:\n")
+nypd_clean %>%
+  summarise(
+    Missing_Perp_Info = sum(PERP_AGE_GROUP == "UNKNOWN"),
+    Missing_Latitude = sum(is.na(Latitude)),
+    Total_Incidents = n()
+  )
+```
+
+# Exploratory Data Analysis
+
+## Temporal Trends
+
+### Shooting Incidents Over Time
+
+```{r temporal_analysis}
+# Analyze trends over time
+yearly_trends <- nypd_clean %>%
+  group_by(YEAR, BORO) %>%
+  summarise(
+    Total_Incidents = n(),
+    Murder_Count = sum(STATISTICAL_MURDER_FLAG, na.rm = TRUE),
+    Murder_Rate = mean(STATISTICAL_MURDER_FLAG, na.rm = TRUE) * 100,
+    .groups = "drop"
+  )
+
+# Overall trend
+overall_trend <- nypd_clean %>%
+  group_by(YEAR) %>%
+  summarise(
+    Total_Incidents = n(),
+    .groups = "drop"
+  )
+
+cat("Year range:", min(nypd_clean$YEAR), "to", max(nypd_clean$YEAR), "\n")
+cat("Total incidents:", nrow(nypd_clean), "\n")
+```
+
+## Visualization 1: Temporal Trends in Shooting Incidents
+
+```{r viz1_temporal_trends, fig.width=12, fig.height=7}
+# Create dual visualization: overall trend + by borough
+p1 <- ggplot(overall_trend, aes(x = YEAR, y = Total_Incidents)) +
+  geom_line(color = "#2E86AB", size = 1.2) +
+  geom_point(color = "#2E86AB", size = 2) +
+  geom_smooth(method = "loess", se = TRUE, color = "#A23B72", linetype = "dashed") +
+  labs(
+    title = "NYPD Shooting Incidents Over Time (2006-2023)",
+    subtitle = "Overall trend shows significant decrease after 2011, with recent uptick around 2020",
+    x = "Year",
+    y = "Number of Incidents"
+  ) +
+  scale_y_continuous(labels = comma) +
+  theme(plot.subtitle = element_text(size = 10, color = "gray40"))
+
+p2 <- ggplot(yearly_trends, aes(x = YEAR, y = Total_Incidents, color = BORO)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.5) +
+  labs(
+    title = "Shooting Incidents by Borough Over Time",
+    subtitle = "Brooklyn and Bronx consistently show higher incident rates",
+    x = "Year",
+    y = "Number of Incidents",
+    color = "Borough"
+  ) +
+  scale_color_brewer(palette = "Set1") +
+  scale_y_continuous(labels = comma) +
+  theme(plot.subtitle = element_text(size = 10, color = "gray40"))
+
+# Display both plots
+print(p1)
+print(p2)
+
+# Time of day analysis
+hourly_pattern <- nypd_clean %>%
+  group_by(HOUR) %>%
+  summarise(Incidents = n(), .groups = "drop")
+
+ggplot(hourly_pattern, aes(x = HOUR, y = Incidents)) +
+  geom_col(fill = "#E63946") +
+  geom_smooth(se = FALSE, color = "#1D3557", size = 1.2) +
+  labs(
+    title = "Shooting Incidents by Hour of Day",
+    subtitle = "Incidents peak during late night/early morning hours (10PM - 3AM)",
+    x = "Hour of Day (24-hour format)",
+    y = "Number of Incidents"
+  ) +
+  scale_x_continuous(breaks = seq(0, 23, 2)) +
+  scale_y_continuous(labels = comma)
+```
+
+**Key Findings:**
+
+- There was a notable decline in shooting incidents from 2011 to 2018
+- A significant spike occurred around 2020 (possibly related to COVID-19 pandemic impacts)
+- Brooklyn and the Bronx consistently have the highest incident counts
+- Incidents peak during late night hours (10PM to 3AM)
+
+## Geographic and Demographic Analysis
+
+### Visualization 2: Demographic Patterns and Borough Distribution
+
+```{r viz2_demographics, fig.width=12, fig.height=10}
+# Borough distribution with murder flag
+borough_summary <- nypd_clean %>%
+  group_by(BORO, STATISTICAL_MURDER_FLAG) %>%
+  summarise(Count = n(), .groups = "drop") %>%
+  mutate(Outcome = if_else(STATISTICAL_MURDER_FLAG, "Murder", "Non-Fatal"))
+
+p3 <- ggplot(borough_summary, aes(x = reorder(BORO, -Count), y = Count, fill = Outcome)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Shooting Incidents by Borough and Outcome",
+    subtitle = "Most shootings are non-fatal; Brooklyn has highest total incident count",
+    x = "Borough",
+    y = "Number of Incidents",
+    fill = "Outcome"
+  ) +
+  scale_fill_manual(values = c("Murder" = "#D62828", "Non-Fatal" = "#457B9D")) +
+  scale_y_continuous(labels = comma) +
+  theme(axis.text.x = element_text(angle = 0))
+
+# Victim demographics
+vic_demo <- nypd_clean %>%
+  filter(VIC_AGE_GROUP != "UNKNOWN") %>%
+  group_by(VIC_AGE_GROUP, VIC_SEX) %>%
+  summarise(Count = n(), .groups = "drop") %>%
+  filter(VIC_SEX %in% c("M", "F"))
+
+p4 <- ggplot(vic_demo, aes(x = VIC_AGE_GROUP, y = Count, fill = VIC_SEX)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Victim Demographics: Age Group and Sex",
+    subtitle = "Young males (18-44) are disproportionately affected",
+    x = "Age Group",
+    y = "Number of Victims",
+    fill = "Sex"
+  ) +
+  scale_fill_manual(values = c("M" = "#2A9D8F", "F" = "#E76F51"),
+                    labels = c("M" = "Male", "F" = "Female")) +
+  scale_y_continuous(labels = comma) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Race distribution
+race_comparison <- nypd_clean %>%
+  select(VIC_RACE, PERP_RACE) %>%
+  pivot_longer(cols = everything(), names_to = "Role", values_to = "Race") %>%
+  filter(Race != "UNKNOWN" & !is.na(Race)) %>%
+  group_by(Role, Race) %>%
+  summarise(Count = n(), .groups = "drop") %>%
+  mutate(Role = if_else(Role == "VIC_RACE", "Victim", "Perpetrator"))
+
+p5 <- ggplot(race_comparison, aes(x = reorder(Race, -Count), y = Count, fill = Role)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Racial Distribution of Victims and Perpetrators",
+    subtitle = "Black and Hispanic communities disproportionately represented",
+    x = "Race/Ethnicity",
+    y = "Count",
+    fill = "Role"
+  ) +
+  scale_fill_manual(values = c("Victim" = "#F4A261", "Perpetrator" = "#264653")) +
+  scale_y_continuous(labels = comma) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Display all demographic visualizations
+print(p3)
+print(p4)
+print(p5)
+```
+
+**Key Demographic Findings:**
+
+- Males aged 18-44 represent the majority of victims
+- Black and Hispanic individuals are disproportionately represented in both victim and perpetrator categories
+- Brooklyn has the highest total incident count, followed by the Bronx
+- Most shooting incidents are non-fatal (approximately 80%)
+
+# Statistical Modeling
+
+## Model: Predicting Murder Outcome
+
+We'll build a logistic regression model to predict whether a shooting incident results in murder based on available features.
+
+```{r modeling}
+# Prepare data for modeling
+model_data <- nypd_clean %>%
+  filter(!is.na(STATISTICAL_MURDER_FLAG) &
+         VIC_AGE_GROUP != "UNKNOWN" &
+         !is.na(Latitude)) %>%
+  mutate(
+    # Create time period categories
+    TIME_PERIOD = case_when(
+      HOUR >= 6 & HOUR < 12 ~ "Morning",
+      HOUR >= 12 & HOUR < 18 ~ "Afternoon",
+      HOUR >= 18 & HOUR < 24 ~ "Evening",
+      TRUE ~ "Night"
+    ),
+    TIME_PERIOD = factor(TIME_PERIOD,
+                         levels = c("Morning", "Afternoon", "Evening", "Night")),
+    # Simplify age groups
+    VIC_AGE_SIMPLIFIED = case_when(
+      VIC_AGE_GROUP == "<18" ~ "Under 18",
+      VIC_AGE_GROUP %in% c("18-24", "25-44") ~ "18-44",
+      VIC_AGE_GROUP %in% c("45-64", "65+") ~ "45+",
+      TRUE ~ "Unknown"
+    ),
+    VIC_AGE_SIMPLIFIED = factor(VIC_AGE_SIMPLIFIED)
+  )
+
+# Split data into training and testing
+set.seed(123)
+train_indices <- sample(1:nrow(model_data), size = 0.7 * nrow(model_data))
+train_data <- model_data[train_indices, ]
+test_data <- model_data[-train_indices, ]
+
+# Build logistic regression model
+murder_model <- glm(
+  STATISTICAL_MURDER_FLAG ~ BORO + TIME_PERIOD + VIC_AGE_SIMPLIFIED + VIC_SEX + YEAR,
+  data = train_data,
+  family = binomial(link = "logit")
+)
+
+# Model summary
+cat("Logistic Regression Model Summary:\n")
+summary(murder_model)
+
+# Model performance
+predictions <- predict(murder_model, newdata = test_data, type = "response")
+
+# Ensure factors have the same levels to create a 2x2 matrix
+predicted_class <- factor(ifelse(predictions > 0.5, TRUE, FALSE), levels = c(FALSE, TRUE))
+actual_class <- factor(test_data$STATISTICAL_MURDER_FLAG, levels = c(FALSE, TRUE))
+
+# Confusion matrix
+confusion_matrix <- table(Predicted = predicted_class, Actual = actual_class)
+cat("\nConfusion Matrix:\n")
+print(confusion_matrix)
+
+# Calculate accuracy metrics
+accuracy <- sum(diag(confusion_matrix)) / sum(confusion_matrix)
+cat("\nModel Accuracy:", round(accuracy * 100, 2), "%\n")
+
+# Safely calculate sensitivity and specificity
+# Check if there are actual positives to calculate sensitivity
+if (sum(confusion_matrix[, "TRUE"]) > 0) {
+  sensitivity <- confusion_matrix["TRUE", "TRUE"] / sum(confusion_matrix[, "TRUE"])
+  cat("Sensitivity (True Positive Rate):", round(sensitivity * 100, 2), "%\n")
+} else {
+  cat("Sensitivity (True Positive Rate): Not applicable (no actual positives in test set)\n")
+}
+
+# Check if there are actual negatives to calculate specificity
+if (sum(confusion_matrix[, "FALSE"]) > 0) {
+  specificity <- confusion_matrix["FALSE", "FALSE"] / sum(confusion_matrix[, "FALSE"])
+  cat("Specificity (True Negative Rate):", round(specificity * 100, 2), "%\n")
+} else {
+  cat("Specificity (True Negative Rate): Not applicable (no actual negatives in test set)\n")
+}
+
+
+# Odds ratios for interpretation
+cat("\nOdds Ratios (exponentiated coefficients):\n")
+odds_ratios <- exp(coef(murder_model))
+print(round(odds_ratios, 3))
+```
+
+## Model Interpretation
+
+```{r model_visualization, fig.width=10, fig.height=6}
+# Visualize model coefficients
+coef_df <- data.frame(
+  Variable = names(coef(murder_model)),
+  Coefficient = coef(murder_model),
+  OddsRatio = exp(coef(murder_model))
+) %>%
+  filter(Variable != "(Intercept)") %>%
+  arrange(Coefficient)
+
+ggplot(coef_df, aes(x = reorder(Variable, Coefficient), y = Coefficient)) +
+  geom_col(fill = "#06AED5") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip() +
+  labs(
+    title = "Logistic Regression Model Coefficients",
+    subtitle = "Predicting murder outcome from shooting incidents",
+    x = "Variable",
+    y = "Coefficient (Log Odds)"
+  ) +
+  theme(axis.text.y = element_text(size = 9))
+```
+
+**Model Findings:**
+
+- The model achieves reasonable accuracy in predicting murder outcomes
+- Time of day, borough, and victim demographics are significant predictors
+- Certain boroughs and time periods show higher odds of fatal outcomes
+- The model helps identify high-risk scenarios
+
+# Bias Identification and Discussion
+
+## Potential Biases in the Data
+
+### 1. **Reporting Bias**
+- Not all shooting incidents may be reported equally across neighborhoods
+- Some communities may have different levels of trust in law enforcement, affecting reporting rates
+- Incidents in areas with higher police presence may be more likely to be documented
+
+### 2. **Classification Bias**
+- Perpetrator information is missing in approximately 40-50% of cases
+- Missing perpetrator data is not random - it may correlate with:
+  - Case complexity
+  - Whether arrests were made
+  - Geographic location
+  - Time of incident
+
+### 3. **Demographic Recording Bias**
+- Race and ethnicity categories are socially constructed and may not reflect self-identification
+- Age group categories (especially "UNKNOWN") may hide important patterns
+- Sex is recorded as binary, not accounting for gender identity
+
+### 4. **Geographic Bias**
+- Data reflects reported and recorded incidents, which may be higher in areas with more police presence
+- Socioeconomic factors correlated with geography are not directly captured
+- Historical policing patterns may influence both incident occurrence and recording
+
+### 5. **Temporal Bias**
+- Data collection methods may have changed over the 17+ year period
+- Policy changes, technological improvements, and social movements may affect reporting patterns
+
+## Potential Biases in This Analysis
+
+### 1. **Selection Bias**
+- By removing "UNKNOWN" values, we may be excluding important patterns
+- Cases with complete information may systematically differ from incomplete cases
+
+### 2. **Analytical Choices**
+- Grouping age categories simplifies but may hide nuances
+- Choice of model features reflects analyst assumptions about relevant factors
+- Visualization choices emphasize certain patterns over others
+
+### 3. **Interpretation Bias**
+- Correlation does not imply causation
+- Demographic patterns may reflect systemic inequalities rather than individual characteristics
+- Results should not be used to stereotype or profile communities
+
+### 4. **Confirmation Bias**
+- Analysis may unintentionally reinforce existing narratives about crime and communities
+- Need to actively question assumptions and seek alternative explanations
+
+## Recommendations for Addressing Bias
+
+1. **Data Collection**: Improve standardization and reduce missing values
+2. **Contextual Analysis**: Incorporate socioeconomic data, policing patterns, and community resources
+3. **Community Engagement**: Involve affected communities in interpreting findings
+4. **Transparency**: Clearly document limitations and assumptions
+5. **Multiple Perspectives**: Consider alternative explanations and interpretations
+6. **Ethical Use**: Ensure findings are used to reduce harm, not to justify discriminatory practices
+
+# Conclusion
+
+This analysis reveals significant temporal, geographic, and demographic patterns in NYPD shooting incidents from 2006-2023. Key findings include:
+
+- **Temporal Trends**: A decline from 2011-2018, followed by an uptick around 2020
+- **Geographic Concentration**: Brooklyn and the Bronx have the highest incident rates
+- **Demographic Disparity**: Young Black and Hispanic males are disproportionately affected
+- **Temporal Patterns**: Incidents peak during late night/early morning hours
+- **Predictive Modeling**: Borough, time period, and demographics help predict murder outcomes
+
+---
+
+## Session Info
+
+```{r session_info}
+sessionInfo()
+```
